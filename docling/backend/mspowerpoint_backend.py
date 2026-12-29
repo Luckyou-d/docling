@@ -52,7 +52,7 @@ from docling_core.types.doc import (
     TabularChartMetaField,
     TextItem,
 )
-from docling_core.types.doc.document import ContentLayer, Formatting
+from docling_core.types.doc.document import ContentLayer, Formatting, Script
 from lxml import etree
 from PIL import Image, UnidentifiedImageError
 from pydantic import AnyUrl
@@ -257,6 +257,31 @@ def _iter_paragraph_elements(element: etree._Element) -> Iterator[etree._Element
             f"{{{_MATH_NAMESPACE}}}oMath",
         }:
             yield child
+
+
+def _script_from_baseline(baseline: Optional[str]) -> Script:
+    """Map the `baseline` attribute of an `a:rPr` element to a `Script`.
+
+    PowerPoint stores a superscript as a positive value and a subscript as a
+    negative value, in thousandths of a percent.
+
+    Args:
+        baseline: The raw `baseline` attribute, or `None` when unset.
+
+    Returns:
+        `Script.SUPER`, `Script.SUB` or `Script.BASELINE`.
+    """
+    if not baseline:
+        return Script.BASELINE
+    try:
+        value = int(baseline)
+    except ValueError:
+        return Script.BASELINE
+    if value > 0:
+        return Script.SUPER
+    if value < 0:
+        return Script.SUB
+    return Script.BASELINE
 
 
 def _run_text(run: etree._Element) -> str:
@@ -1358,20 +1383,25 @@ class MsPowerpointDocumentBackend(DeclarativeDocumentBackend, PaginatedDocumentB
         not set them, because PowerPoint can inherit the value from the paragraph,
         the placeholder, the layout or the theme. Such a value is reported as
         `False`, so a run that inherits bold is not reported as bold. Strikethrough
-        and script are not read: the public `Font` API of python-pptx does not
-        expose them, so they keep the `Formatting` defaults.
+        and script are not exposed by the public `Font` API of python-pptx, so they
+        are read from the `strike` and `baseline` attributes of the run's `a:rPr`.
 
         Args:
             run: The run to read.
 
         Returns:
-            The bold, italic and underline state as set on the run.
+            The formatting state set on the run.
         """
         font = run.font
+        rPr = run._r.rPr
+        strike = rPr.get("strike") if rPr is not None else None
+        baseline = rPr.get("baseline") if rPr is not None else None
         return Formatting(
             bold=bool(font.bold),
             italic=bool(font.italic),
             underline=bool(font.underline),
+            strikethrough=strike in ("sngStrike", "dblStrike"),
+            script=_script_from_baseline(baseline),
         )
 
     def _get_run_hyperlink_target(self, run: _Run) -> Optional[Union[AnyUrl, Path]]:

@@ -4,7 +4,7 @@
 from pathlib import Path
 
 import pytest
-from docling_core.types.doc import DocItemLabel
+from docling_core.types.doc import DocItemLabel, Formatting, Script
 from pptx import Presentation
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.oxml.ns import qn
@@ -80,6 +80,45 @@ def test_pptx_preserves_run_level_formatting_and_hyperlinks(tmp_path: Path):
         (" plain ", False, None),
         ("link", False, "https://example.com/docs"),
     ]
+
+
+def test_pptx_preserves_strikethrough_and_script(tmp_path: Path):
+    """A run keeps the strikethrough and super/subscript set in its `a:rPr`."""
+    prs = Presentation()
+    _, frame = _text_frame(prs)
+    paragraph = frame.paragraphs[0]
+    specs = [
+        ("Price: ", None, None),
+        ("100 euro", "sngStrike", None),
+        (" 80 euro, 10", None, None),
+        ("6", None, "30000"),
+        (" and H", None, None),
+        ("2", None, "-25000"),
+        ("O", None, None),
+    ]
+    for text, strike, baseline in specs:
+        run = paragraph.add_run()
+        run.text = text
+        rPr = run._r.get_or_add_rPr()
+        if strike is not None:
+            rPr.set("strike", strike)
+        if baseline is not None:
+            rPr.set("baseline", baseline)
+
+    doc = _convert(prs, tmp_path / "run_formatting.pptx")
+
+    assert [(item.text, item.formatting) for item in doc.texts if item.text] == [
+        ("Price: ", Formatting()),
+        ("100 euro", Formatting(strikethrough=True)),
+        (" 80 euro, 10", Formatting()),
+        ("6", Formatting(script=Script.SUPER)),
+        (" and H", Formatting()),
+        ("2", Formatting(script=Script.SUB)),
+        ("O", Formatting()),
+    ]
+    assert doc.export_to_markdown().strip() == (
+        "Price: ~~100 euro~~ 80 euro, 106 and H2O"
+    )
 
 
 @pytest.mark.parametrize("listed", [False, True])
